@@ -101,3 +101,26 @@
     -webkit-touch-callout: none;
   }
 }
+
+/*
+  iOS Safari agrandit la page dès qu'un champ de saisie dont le texte fait
+  moins de 16px reçoit le focus, et ne rétablit pas l'échelle quand le champ
+  perd le focus : l'application entière reste zoomée, y compris après
+  navigation. Un seul champ suffit à déclencher l'effet (l'e-mail de connexion,
+  la recherche qui prend le focus à l'ouverture, un champ de fiche), d'où
+  l'impression d'une application zoomée « depuis toujours ».
+  16px est le seuil exact toléré : au-dessus, aucun agrandissement.
+
+  Hors couche, volontairement : les utilitaires Tailwind (text-sm, text-[15px])
+  vivent dans @layer utilities et l'emporteraient sur une règle en @layer base.
+  Restreint à (pointer: coarse) pour que la souris garde les tailles de la DA.
+  Les cases, boutons radio et champs fichier ne reçoivent pas de texte et ne
+  provoquent pas l'agrandissement : inutile de toucher à leur rendu.
+*/
+@media (pointer: coarse) {
+  input:not([type='checkbox'], [type='radio'], [type='file']),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
