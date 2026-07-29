@@ -1,0 +1,17 @@
+node_modules/
+.next/
+out/
+build/
+.env
+.env.local
+*.tsbuildinfo
+next-env.d.ts
+.DS_Store
+supabase/.branches
+supabase/.temp
+
+# Configuration Claude Code : locale, jamais publiée.
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+.mcp.json
