@@ -17,6 +17,9 @@ export const viewport: Viewport = {
   // pour l'accessibilité.
   width: 'device-width',
   initialScale: 1,
+  // Sans cover, tous les env(safe-area-inset-*) valent zéro : les barres du
+  // lecteur passeraient sous l'encoche et l'indicateur d'accueil.
+  viewportFit: 'cover',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

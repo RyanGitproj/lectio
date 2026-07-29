@@ -4,8 +4,11 @@ import { useSyncExternalStore } from 'react';
 /**
  * useSyncExternalStore plutôt que useState + useEffect : pas de rendu
  * intermédiaire avec la mauvaise valeur, donc pas de scintillement au montage.
- * Le serveur rend la version mobile (getServerSnapshot = false) : c'est
- * l'hypothèse la plus sûre, le mobile ne charge alors jamais le lecteur PDF.
+ * L'instantané serveur vaut false.
+ *
+ * À n'utiliser que pour piloter un comportement, jamais une structure : un
+ * arbre JSX choisi selon la largeur se démonte au moindre redimensionnement,
+ * ce qui perdait la page courante et la saisie en cours sur l'écran de lecture.
  */
 export function useMediaQuery(query: string): boolean {
   return useSyncExternalStore(
@@ -18,5 +21,3 @@ export function useMediaQuery(query: string): boolean {
     () => false,
   );
 }
-
-export const useIsDesktop = () => useMediaQuery('(min-width: 1024px)');

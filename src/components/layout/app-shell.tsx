@@ -32,7 +32,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       <div className="flex-1 pb-16 lg:pb-0">
-        <main className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 lg:py-10">{children}</main>
+        {/* Le viewport est en viewport-fit: cover pour le lecteur : sans ces
+            retraits, le contenu passerait sous l'encoche en paysage. */}
+        <main
+          className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 lg:py-10"
+          style={{
+            paddingLeft: 'max(1rem, env(safe-area-inset-left))',
+            paddingRight: 'max(1rem, env(safe-area-inset-right))',
+          }}
+        >
+          {children}
+        </main>
       </div>
 
       <nav

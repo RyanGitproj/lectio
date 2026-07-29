@@ -1,10 +1,8 @@
 'use client';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import * as pdfjs from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { saveReadingPosition } from '@/app/actions/notes.actions';
-import { Button } from '@/components/ui/button';
-import type { BookId } from '@/core/domain/ids';
+import { computeFitScale } from '@/lib/utils/pdf-fit';
 
 // Le worker est servi depuis le bundle : pas de CDN, donc pas de rupture
 // si le réseau filtre les domaines tiers.
@@ -13,256 +11,248 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   import.meta.url,
 ).toString();
 
-const POSITION_SAVE_DELAY_MS = 1500;
-const ZOOM_MIN = 1;
-const ZOOM_MAX = 3;
-const ZOOM_STEP = 0.25;
+/** Amortissement du redimensionnement : un rendu par salve, pas par pixel. */
+const RESIZE_SETTLE_MS = 120;
+const RESIZE_MIN_DELTA_PX = 8;
+
+export type ViewerStatus = 'loading' | 'ready' | 'error';
+
+/** Ce que pdf.js renvoie de `render()`, réduit à ce dont on se sert. */
+type RenderTaskLike = { cancel: () => void; promise: Promise<unknown> };
+
+interface Props {
+  /** URL signée. Change à chaque revalidation serveur, d'où `documentKey`. */
+  url: string;
+  /**
+   * Identité stable du document. L'URL signée est régénérée à chaque rendu
+   * serveur : s'y fier ferait recharger tout le PDF à chaque question au tuteur.
+   */
+  documentKey: string;
+  page: number;
+  zoom: number;
+  /** Conteneur défilable, détenu par le parent : le geste y lit son débordement. */
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+  /** Détenue par le parent, qui y écrit le suivi du doigt pendant un glissement. */
+  canvasRef: React.RefObject<HTMLCanvasElement | null>;
+  onDocumentLoad: (pageCount: number) => void;
+  onPageText: (value: { page: number; text: string }) => void;
+  onStatusChange: (status: ViewerStatus) => void;
+}
 
 /**
- * Rendu page par page sur canvas.
+ * Rendu d'une page sur canvas.
  *
- * Choix : une seule page en mémoire à la fois. Le défilement continu sur un
- * livre de 300 pages sature un téléphone ; la pagination reste par ailleurs
- * plus proche du geste de lecture.
+ * Composant contrôlé : la page et le zoom viennent du parent, qui porte les
+ * commandes. Une seule page est en mémoire à la fois ; le défilement continu
+ * sur un livre de 300 pages sature un téléphone.
  *
- * Au zoom 1, la page tient entière dans la zone (aucun défilement) ; le
- * défilement n'apparaît que lorsqu'on zoome au-delà.
+ * À zoom 1 la page tient entière et le conteneur ne défile pas ; au-delà, il
+ * défile, ce qui est exactement le test utilisé pour arbitrer le glissement.
  */
 export function PdfViewer({
-  bookId,
   url,
-  initialPage,
-  pageCount,
-  onSelectText,
-}: {
-  bookId: BookId;
-  url: string;
-  initialPage: number;
-  pageCount: number | null;
-  onSelectText?: (text: string, page: number) => void;
-}) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
+  documentKey,
+  page,
+  zoom,
+  scrollRef,
+  canvasRef,
+  onDocumentLoad,
+  onPageText,
+  onStatusChange,
+}: Props) {
   const docRef = useRef<PDFDocumentProxy | null>(null);
-  const renderTask = useRef<{ cancel: () => void } | null>(null);
-  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const renderTask = useRef<RenderTaskLike | null>(null);
+  /** Invalide les rendus dépassés : deux rendus concurrents cassent le canvas. */
+  const renderGen = useRef(0);
+  const lastRendered = useRef<{ page: number; zoom: number } | null>(null);
 
-  const [page, setPage] = useState(initialPage);
-  const [total, setTotal] = useState(pageCount ?? 0);
-  const [zoom, setZoom] = useState(1);
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [pageText, setPageText] = useState('');
+  // Valeurs lues par les effets sans les faire dépendre d'elles.
+  const urlRef = useRef(url);
+  urlRef.current = url;
+  const pageRef = useRef(page);
+  pageRef.current = page;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const onDocumentLoadRef = useRef(onDocumentLoad);
+  onDocumentLoadRef.current = onDocumentLoad;
+  const onPageTextRef = useRef(onPageText);
+  onPageTextRef.current = onPageText;
+  const onStatusRef = useRef(onStatusChange);
+  onStatusRef.current = onStatusChange;
 
+  const render = useCallback(async () => {
+    const doc = docRef.current;
+    const canvas = canvasRef.current;
+    const container = scrollRef.current;
+    if (!doc || !canvas || !container) return;
+
+    // Annulation synchrone, avant le moindre await : sinon un second appel
+    // entrant pendant getPage() ne trouve rien à annuler et les deux rendus
+    // se disputent le même canvas.
+    const generation = ++renderGen.current;
+    renderTask.current?.cancel();
+    renderTask.current = null;
+
+    const wanted = pageRef.current;
+    const scale = zoomRef.current;
+
+    try {
+      const pdfPage = await doc.getPage(wanted);
+      if (generation !== renderGen.current) return;
+
+      const unscaled = pdfPage.getViewport({ scale: 1 });
+      const fit = computeFitScale({
+        containerWidth: container.clientWidth,
+        containerHeight: container.clientHeight,
+        pageWidth: unscaled.width,
+        pageHeight: unscaled.height,
+      });
+      // Conteneur masqué ou pas encore mesuré : ne rien peindre plutôt que
+      // de calculer une échelle négative.
+      if (fit === null) return;
+
+      // Le zoom sur place ne doit pas renvoyer la vue en haut à gauche.
+      const previous = lastRendered.current;
+      const keepCenter = previous !== null && previous.page === wanted && previous.zoom !== scale;
+      const centerX =
+        container.scrollWidth > 0
+          ? (container.scrollLeft + container.clientWidth / 2) / container.scrollWidth
+          : 0.5;
+      const centerY =
+        container.scrollHeight > 0
+          ? (container.scrollTop + container.clientHeight / 2) / container.scrollHeight
+          : 0.5;
+
+      const viewport = pdfPage.getViewport({ scale: fit * scale });
+      const ratio = Math.min(window.devicePixelRatio || 1, 2);
+
+      canvas.width = Math.floor(viewport.width * ratio);
+      canvas.height = Math.floor(viewport.height * ratio);
+      canvas.style.width = `${Math.floor(viewport.width)}px`;
+      canvas.style.height = `${Math.floor(viewport.height)}px`;
+
+      const context = canvas.getContext('2d');
+      if (!context) return;
+      context.setTransform(ratio, 0, 0, ratio, 0, 0);
+
+      const task = pdfPage.render({ canvasContext: context, viewport }) as RenderTaskLike;
+      renderTask.current = task;
+      await task.promise;
+      if (generation !== renderGen.current) return;
+
+      lastRendered.current = { page: wanted, zoom: scale };
+      if (keepCenter) {
+        container.scrollLeft = centerX * container.scrollWidth - container.clientWidth / 2;
+        container.scrollTop = centerY * container.scrollHeight - container.clientHeight / 2;
+      } else {
+        container.scrollTo({ top: 0, left: 0 });
+      }
+
+      // Couche texte conservée en mémoire pour le tuteur, sans surcouche DOM :
+      // la sélection native reste celle du système sur mobile. Le numéro de
+      // page voyage avec le texte, sinon « Expliquer » a un tour de retard.
+      const content = await pdfPage.getTextContent();
+      if (generation !== renderGen.current) return;
+      onPageTextRef.current({
+        page: wanted,
+        text: content.items
+          .map((item) => ('str' in item ? item.str : ''))
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim(),
+      });
+    } catch (error) {
+      // Un rendu annulé n'est pas une panne : il a été remplacé.
+      if (generation !== renderGen.current) return;
+      if (error instanceof Error && error.name === 'RenderingCancelledException') return;
+      console.error('[pdf] rendu impossible', error);
+      onStatusRef.current('error');
+    }
+  }, [canvasRef, scrollRef]);
+
+  // Chargement du document. Dépend de l'identité stable, pas de l'URL signée.
   useEffect(() => {
     let cancelled = false;
-    const task = pdfjs.getDocument({ url, withCredentials: false });
+    onStatusRef.current('loading');
+    lastRendered.current = null;
+
+    const task = pdfjs.getDocument({ url: urlRef.current, withCredentials: false });
 
     task.promise.then(
       (doc) => {
         if (cancelled) return void doc.destroy();
         docRef.current = doc;
-        setTotal(doc.numPages);
-        setStatus('ready');
+        onDocumentLoadRef.current(doc.numPages);
+        onStatusRef.current('ready');
+        // Le premier rendu est parti avant que le document n'existe : il faut
+        // le relancer ici, sinon le canvas reste à sa taille par défaut.
+        void render();
       },
       (error: unknown) => {
-        if (!cancelled) {
-          console.error('[pdf] ouverture impossible', error);
-          setStatus('error');
-        }
+        if (cancelled) return;
+        console.error('[pdf] ouverture impossible', error);
+        onStatusRef.current('error');
       },
     );
 
     return () => {
       cancelled = true;
+      renderGen.current += 1;
+      renderTask.current?.cancel();
+      renderTask.current = null;
       void task.destroy();
       void docRef.current?.destroy();
       docRef.current = null;
     };
-  }, [url]);
-
-  const render = useCallback(async (pageNumber: number) => {
-    const doc = docRef.current;
-    const canvas = canvasRef.current;
-    const container = containerRef.current;
-    if (!doc || !canvas || !container) return;
-
-    renderTask.current?.cancel();
-
-    const pdfPage = await doc.getPage(pageNumber);
-    const unscaled = pdfPage.getViewport({ scale: 1 });
-    // Base : la page entière tient dans la zone (largeur ET hauteur).
-    // Le zoom multiplie cette base ; au-delà de 1, la zone défile.
-    const fit = Math.min(
-      (container.clientWidth - 16) / unscaled.width,
-      (container.clientHeight - 16) / unscaled.height,
-    );
-    const viewport = pdfPage.getViewport({ scale: fit * zoom });
-    const ratio = Math.min(window.devicePixelRatio || 1, 2);
-
-    canvas.width = Math.floor(viewport.width * ratio);
-    canvas.height = Math.floor(viewport.height * ratio);
-    canvas.style.width = `${Math.floor(viewport.width)}px`;
-    canvas.style.height = `${Math.floor(viewport.height)}px`;
-
-    const context = canvas.getContext('2d');
-    if (!context) return;
-    context.setTransform(ratio, 0, 0, ratio, 0, 0);
-
-    const task = pdfPage.render({ canvasContext: context, viewport });
-    renderTask.current = task;
-    await task.promise.catch(() => undefined);
-
-    // Couche texte conservée en mémoire pour le tuteur, sans surcouche DOM :
-    // la sélection native reste celle du système sur mobile.
-    const content = await pdfPage.getTextContent();
-    setPageText(
-      content.items
-        .map((item) => ('str' in item ? item.str : ''))
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim(),
-    );
-  }, [zoom]);
+  }, [documentKey, render]);
 
   useEffect(() => {
-    if (status !== 'ready') return;
-    void render(page);
-
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => {
-      void saveReadingPosition({ bookId, page });
-    }, POSITION_SAVE_DELAY_MS);
-
-    return () => {
-      if (saveTimer.current) clearTimeout(saveTimer.current);
-    };
-  }, [page, status, render, bookId]);
+    void render();
+  }, [page, zoom, documentKey, render]);
 
   // Observe le conteneur, pas la fenêtre : sa largeur change aussi quand la
-  // colonne fiche est masquée ou réaffichée.
+  // fiche s'ouvre. Amorti, sinon chaque image d'un redimensionnement relance
+  // un décodage de page complet.
   useEffect(() => {
-    const container = containerRef.current;
+    const container = scrollRef.current;
     if (!container) return;
-    const observer = new ResizeObserver(() => void render(page));
+
+    let settle: ReturnType<typeof setTimeout> | null = null;
+    let frame = 0;
+    let lastWidth = container.clientWidth;
+    let lastHeight = container.clientHeight;
+
+    const observer = new ResizeObserver(() => {
+      const width = container.clientWidth;
+      const height = container.clientHeight;
+      if (
+        Math.abs(width - lastWidth) < RESIZE_MIN_DELTA_PX &&
+        Math.abs(height - lastHeight) < RESIZE_MIN_DELTA_PX
+      ) {
+        return;
+      }
+      lastWidth = width;
+      lastHeight = height;
+
+      if (settle) clearTimeout(settle);
+      settle = setTimeout(() => {
+        frame = requestAnimationFrame(() => void render());
+      }, RESIZE_SETTLE_MS);
+    });
+
     observer.observe(container);
-    return () => observer.disconnect();
-  }, [page, render]);
-
-  const go = (delta: number) =>
-    setPage((current) => Math.min(Math.max(current + delta, 1), total || current));
-
-  const zoomBy = (delta: number) =>
-    setZoom((current) =>
-      Math.min(Math.max(Math.round((current + delta) * 100) / 100, ZOOM_MIN), ZOOM_MAX),
-    );
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLElement &&
-          ['INPUT', 'TEXTAREA'].includes(event.target.tagName)) return;
-      if (event.key === 'ArrowRight') go(1);
-      if (event.key === 'ArrowLeft') go(-1);
+    return () => {
+      observer.disconnect();
+      if (settle) clearTimeout(settle);
+      cancelAnimationFrame(frame);
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  });
-
-  if (status === 'error') {
-    return (
-      <div className="rounded-card border border-ink-700 p-6 text-center text-sm text-paper-400">
-        Le PDF n&apos;a pas pu être ouvert. Le lien de téléchargement a peut-être expiré :
-        rechargez la page.
-      </div>
-    );
-  }
+  }, [render, scrollRef]);
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="relative min-h-0 flex-1">
-        {/* flex + m-auto : page centrée quand elle tient, défilement propre
-            (bords atteignables) quand le zoom la fait déborder. */}
-        <div
-          ref={containerRef}
-          className="scroll-thin absolute inset-0 flex overflow-auto rounded-card bg-ink-850 p-2"
-        >
-          {status === 'loading' ? (
-            <div className="m-auto text-sm text-paper-600">Ouverture du livre…</div>
-          ) : (
-            <canvas ref={canvasRef} className="m-auto block rounded-sm bg-white" />
-          )}
-        </div>
-
-        {status === 'ready' && (
-          <div className="absolute right-3 top-3 flex items-center gap-0.5 rounded-full bg-ink-900/85 px-1.5 py-1">
-            <button
-              onClick={() => zoomBy(-ZOOM_STEP)}
-              disabled={zoom <= ZOOM_MIN}
-              aria-label="Réduire"
-              className="h-7 w-7 rounded-full text-base leading-none text-paper-200
-                         transition-colors hover:bg-ink-700 disabled:opacity-40"
-            >
-              −
-            </button>
-            <button
-              onClick={() => setZoom(1)}
-              title="Revenir à la page entière"
-              className="min-w-12 px-1 text-center text-[11px] tabular-nums text-paper-400
-                         transition-colors hover:text-paper-50"
-            >
-              {Math.round(zoom * 100)} %
-            </button>
-            <button
-              onClick={() => zoomBy(ZOOM_STEP)}
-              disabled={zoom >= ZOOM_MAX}
-              aria-label="Agrandir"
-              className="h-7 w-7 rounded-full text-base leading-none text-paper-200
-                         transition-colors hover:bg-ink-700 disabled:opacity-40"
-            >
-              +
-            </button>
-          </div>
-        )}
-      </div>
-
-      <div className="mt-2 flex items-center justify-between gap-3">
-        <Button size="sm" onClick={() => go(-1)} disabled={page <= 1}>
-          ← Page
-        </Button>
-
-        <label className="flex items-center gap-2 text-xs text-paper-600">
-          <input
-            type="number"
-            value={page}
-            min={1}
-            max={total || undefined}
-            onChange={(event) => {
-              const value = Number(event.target.value);
-              if (value >= 1 && (!total || value <= total)) setPage(value);
-            }}
-            className="h-8 w-16 rounded border border-ink-600 bg-ink-850 px-2 text-center
-                       text-sm text-paper-50 focus:border-patina-600 focus:outline-none"
-            aria-label="Numéro de page"
-          />
-          {total > 0 && <span>/ {total}</span>}
-        </label>
-
-        {onSelectText && (
-          <Button
-            size="sm"
-            onClick={() => {
-              const selection = window.getSelection()?.toString().trim();
-              onSelectText(selection || pageText.slice(0, 4000), page);
-            }}
-            title="Envoyer le passage sélectionné, ou la page entière, au tuteur"
-          >
-            Expliquer
-          </Button>
-        )}
-
-        <Button size="sm" onClick={() => go(1)} disabled={total > 0 && page >= total}>
-          Page →
-        </Button>
-      </div>
-    </div>
+    <canvas
+      ref={canvasRef}
+      className="m-auto block select-none rounded-sm bg-white"
+      aria-label={`Page ${page}`}
+    />
   );
 }
