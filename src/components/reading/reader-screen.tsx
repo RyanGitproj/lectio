@@ -6,6 +6,7 @@ import { ReaderBottomBar, ReaderTopBar } from './reader-chrome';
 import { ReaderPanel, type PanelSection } from './reader-panel';
 import { useAutoHide } from '@/lib/hooks/use-auto-hide';
 import { useFullscreen } from '@/lib/hooks/use-fullscreen';
+import { useMediaQuery } from '@/lib/hooks/use-media-query';
 import { useReadingPosition } from '@/lib/hooks/use-reading-position';
 import { useSwipe } from '@/lib/hooks/use-swipe';
 import { Button } from '@/components/ui/button';
@@ -73,6 +74,13 @@ export function ReaderScreen({
   const fullscreen = useFullscreen(rootRef);
   const { toggle: toggleFullscreen } = fullscreen;
   useReadingPosition(book.id, page);
+
+  // Uniquement pour décider d'un comportement, jamais d'une structure : le
+  // lecteur, la fiche et le tuteur restent montés quelle que soit la largeur.
+  const isDesktop = useMediaQuery('(min-width: 1024px)');
+  // Sous lg, la fiche recouvre tout l'écran : les commandes de pagination n'y
+  // servent à rien et recouvraient le bouton « Marquer comme terminé ».
+  const showBottomBar = pdfUrl !== null && status === 'ready' && (isDesktop || !panelOpen);
 
   const turn = useCallback(
     (delta: -1 | 1) => {
@@ -318,7 +326,7 @@ export function ReaderScreen({
           fullscreen={fullscreen}
         />
 
-        {pdfUrl && status === 'ready' && (
+        {showBottomBar && (
           <ReaderBottomBar
             visible={showChrome}
             onHold={setHold}
@@ -341,6 +349,7 @@ export function ReaderScreen({
         open={panelOpen}
         section={section}
         onSectionChange={setSection}
+        onClose={() => setPanelOpen(false)}
         tutorEnabled={tutorEnabled}
         excerpt={excerpt}
       />

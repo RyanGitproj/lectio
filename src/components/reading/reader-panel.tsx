@@ -1,6 +1,7 @@
 'use client';
 import { NoteForm } from './note-form';
 import { TutorPanel } from './tutor-panel';
+import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils/cn';
 import type { ReadingSession } from '@/core/services/reading.service';
 
@@ -26,6 +27,7 @@ export function ReaderPanel({
   open,
   section,
   onSectionChange,
+  onClose,
   tutorEnabled,
   excerpt,
 }: {
@@ -33,6 +35,7 @@ export function ReaderPanel({
   open: boolean;
   section: PanelSection;
   onSectionChange: (section: PanelSection) => void;
+  onClose: () => void;
   tutorEnabled: boolean;
   excerpt: { text: string; page: number } | null;
 }) {
@@ -48,28 +51,50 @@ export function ReaderPanel({
         open ? 'flex' : 'hidden',
       )}
     >
-      {tutorEnabled && (
-        <div role="tablist" className="mb-4 flex shrink-0 border-b border-ink-700 lg:hidden">
-          {(['fiche', 'tuteur'] as const).map((value) => (
-            <button
-              key={value}
-              role="tab"
-              id={`onglet-${value}`}
-              aria-selected={section === value}
-              aria-controls={`panneau-${value}`}
-              onClick={() => onSectionChange(value)}
-              className={cn(
-                'flex-1 border-b-2 px-3 py-2 text-sm transition-colors',
-                section === value
-                  ? 'border-patina-500 text-paper-50'
-                  : 'border-transparent text-paper-600',
-              )}
-            >
-              {value === 'fiche' ? 'Fiche' : 'Tuteur'}
-            </button>
-          ))}
-        </div>
-      )}
+      {/* En-tête mobile. Le bouton de fermeture y est indispensable : le
+          panneau recouvre l'écran, et sans lui on ne peut plus revenir au
+          texte. Masqué au-dessus de lg, où le panneau est une colonne. */}
+      <div className="mb-4 flex shrink-0 items-center gap-1 border-b border-ink-700 lg:hidden">
+        {tutorEnabled ? (
+          <div role="tablist" className="flex min-w-0 flex-1">
+            {(['fiche', 'tuteur'] as const).map((value) => (
+              <button
+                key={value}
+                role="tab"
+                id={`onglet-${value}`}
+                aria-selected={section === value}
+                aria-controls={`panneau-${value}`}
+                onClick={() => onSectionChange(value)}
+                className={cn(
+                  'flex-1 border-b-2 px-3 py-2 text-sm transition-colors',
+                  section === value
+                    ? 'border-patina-500 text-paper-50'
+                    : 'border-transparent text-paper-600',
+                )}
+              >
+                {value === 'fiche' ? 'Fiche' : 'Tuteur'}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <span className="flex-1 text-[13px] text-paper-400">Fiche de lecture</span>
+        )}
+
+        <Button size="icon" onClick={onClose} aria-label="Fermer la fiche" title="Fermer la fiche">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            aria-hidden
+          >
+            <path d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        </Button>
+      </div>
 
       {/* lg:block l'emporte sur hidden : les deux sections coexistent sur
           grand écran, elles s'excluent en dessous. */}

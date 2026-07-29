@@ -44,11 +44,16 @@ function Bar({
       onPointerEnter={(event) => event.pointerType === 'mouse' && onHold('hover', true)}
       onPointerLeave={(event) => event.pointerType === 'mouse' && onHold('hover', false)}
       className={cn(
-        'absolute inset-x-0 z-30 flex items-center gap-1 border-ink-800 bg-ink-900/85 px-2',
+        'absolute inset-x-0 flex items-center gap-1 border-ink-800 bg-ink-900/85 px-2',
         'backdrop-blur transition-opacity',
+        // Le panneau de fiche est en z-40 et recouvre l'écran sous lg. La barre
+        // haute passe au-dessus, sinon le bouton qui referme la fiche serait
+        // inatteignable ; la barre basse passe dessous, sinon elle masquerait
+        // le bouton « Marquer comme terminé » du formulaire. Cet ordre suffit,
+        // sans media query ni classe conditionnelle.
         side === 'top'
-          ? 'top-0 border-b pt-[env(safe-area-inset-top)]'
-          : 'bottom-0 border-t pb-[env(safe-area-inset-bottom)]',
+          ? 'top-0 z-50 border-b pt-[env(safe-area-inset-top)]'
+          : 'bottom-0 z-30 border-t pb-[env(safe-area-inset-bottom)]',
         visible ? 'opacity-100' : 'pointer-events-none opacity-0',
       )}
     >

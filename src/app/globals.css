@@ -82,13 +82,16 @@
 
   /*
     Zone de lecture du PDF.
-    pan-x pan-y plutôt que none : le déplacement dans une page zoomée doit
-    rester natif, seul le double-tap-pour-zoomer du navigateur est neutralisé.
+    manipulation, et surtout pas « pan-x pan-y » : cette valeur exclut
+    pinch-zoom, et comme le PDF couvre presque tout l'écran, elle empêchait de
+    pincer pour revenir à une échelle normale. manipulation garde le
+    déplacement et le pincement, et ne retire que le double-tap-pour-zoomer,
+    qui transformait deux appuis rapides sur « page suivante » en zoom.
     scrollbar-gutter réserve la place de la barre, sinon son apparition au zoom
     modifie la largeur utile et relance un rendu, qui la fait disparaître.
   */
   .reader-scroll {
-    touch-action: pan-x pan-y;
+    touch-action: manipulation;
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
   }
